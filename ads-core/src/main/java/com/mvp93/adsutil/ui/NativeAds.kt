@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,6 +42,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.load
 import coil.transform.RoundedCornersTransformation
 import com.google.android.libraries.ads.mobile.sdk.common.AdChoicesView
@@ -49,6 +53,7 @@ import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAd
 import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdView
 import com.mvp93.adsutil.AdManager
 import com.mvp93.adsutil.utils.AdsConstants
+import com.mvp93.adsutil.utils.findActivity
 
 private const val TAG_ROOT = "native_root"
 private const val TAG_AD_BADGE = "native_ad_badge"
@@ -115,10 +120,28 @@ private fun rememberNativeAdState(
     isInitialized: Boolean
 ): NativeAdState {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var nativeAd by remember(screenTag, adUnitId) {
         mutableStateOf(AdManager.getCachedNativeAd(screenTag, adUnitId))
     }
     var isLoading by remember(screenTag, adUnitId) { mutableStateOf(nativeAd == null) }
+
+    // Destroy cached native ad only when the hosting Activity is actually being destroyed
+    // so tab/screen switches can still reuse it without leaking resources.
+    DisposableEffect(lifecycleOwner, screenTag) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                val activity = context.findActivity()
+                if (activity == null || activity.isFinishing || activity.isDestroyed) {
+                    AdManager.destroyNativeAd(screenTag)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(adUnitId, screenTag, isInitialized) {
         if (!isInitialized) return@LaunchedEffect

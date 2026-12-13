@@ -81,6 +81,7 @@ object AdManager {
     private val interstitialLoads = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val bannerCache = ConcurrentHashMap<String, CachedBanner>()
     private val nativeAdCache = ConcurrentHashMap<String, CachedNativeAd>()
+    private val nativeAdLoads = ConcurrentHashMap<String, CompletableDeferred<NativeLoadOutcome<NativeAd>>>()
     private val rewardedCache = ConcurrentHashMap<String, RewardedAd>()
     private val rewardedLoads = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val pipCache = ConcurrentHashMap<String, PictureInPictureAd>()
@@ -109,7 +110,9 @@ object AdManager {
             pipCache.clear()
             pipObservers.keys.toList().forEach { detachPipObserver(it) }
             destroyPipAdsOnMain(pipsToDestroy)
+            val nativesToDestroy = nativeAdCache.values.map { it.ad }.distinct()
             nativeAdCache.clear()
+            destroyNativeAdsOnMain(nativesToDestroy)
             interstitialCache.clear()
             rewardedCache.clear()
             appOpenAdCache.set(null)
@@ -128,6 +131,11 @@ object AdManager {
     private fun destroyAdViewsOnMain(adViews: List<AdView>) {
         if (adViews.isEmpty()) return
         runOnMain { adViews.forEach { it.destroy() } }
+    }
+
+    private fun destroyNativeAdsOnMain(nativeAds: List<NativeAd>) {
+        if (nativeAds.isEmpty()) return
+        runOnMain { nativeAds.forEach { it.destroy() } }
     }
 
     private fun detachPipObserver(adUnitId: String) {
@@ -152,6 +160,12 @@ object AdManager {
     fun destroyBanner(key: String) {
         bannerCache.remove(key)?.let { cached ->
             destroyAdViewsOnMain(listOf(cached.adView))
+        }
+    }
+
+    fun destroyNativeAd(screenTag: String) {
+        nativeAdCache.remove(screenTag)?.let { cached ->
+            destroyNativeAdsOnMain(listOf(cached.ad))
         }
     }
 
@@ -428,6 +442,76 @@ object AdManager {
         }
     }
 
+    internal sealed class NativeLoadOutcome<out T> {
+        data class Success<T>(val ad: T) : NativeLoadOutcome<T>()
+        data class Failure(val error: LoadAdError) : NativeLoadOutcome<Nothing>()
+    }
+
+    internal suspend fun <T : Any> deduplicateNativeLoad(
+        loadKey: String,
+        getCached: () -> T?,
+        inFlightLoads: ConcurrentHashMap<String, CompletableDeferred<NativeLoadOutcome<T>>>,
+        shouldStore: () -> Boolean = { _isAdsEnabled.value },
+        storeAd: (T) -> Unit,
+        discardAd: (T) -> Unit,
+        disabledError: () -> LoadAdError = {
+            LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "Ads disabled by remote config")
+        },
+        startLoad: (onLoaded: (T) -> Unit, onFailed: (LoadAdError) -> Unit) -> Unit
+    ): NativeLoadOutcome<T> {
+        getCached()?.let { return NativeLoadOutcome.Success(it) }
+
+        val newDeferred = CompletableDeferred<NativeLoadOutcome<T>>()
+        val existing = inFlightLoads.putIfAbsent(loadKey, newDeferred)
+        if (existing != null) {
+            return existing.await()
+        }
+
+        getCached()?.let { cached ->
+            val outcome = NativeLoadOutcome.Success(cached)
+            inFlightLoads.remove(loadKey, newDeferred)
+            newDeferred.complete(outcome)
+            return outcome
+        }
+
+        try {
+            startLoad(
+                { ad ->
+                    val outcome = if (shouldStore()) {
+                        storeAd(ad)
+                        NativeLoadOutcome.Success(ad)
+                    } else {
+                        discardAd(ad)
+                        NativeLoadOutcome.Failure(disabledError())
+                    }
+                    inFlightLoads.remove(loadKey, newDeferred)
+                    newDeferred.complete(outcome)
+                },
+                { error ->
+                    val outcome = NativeLoadOutcome.Failure(error)
+                    inFlightLoads.remove(loadKey, newDeferred)
+                    newDeferred.complete(outcome)
+                }
+            )
+        } catch (t: Throwable) {
+            inFlightLoads.remove(loadKey, newDeferred)
+            newDeferred.complete(
+                NativeLoadOutcome.Failure(
+                    LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, t.message ?: "Native ad load failed")
+                )
+            )
+            throw t
+        }
+        return newDeferred.await()
+    }
+
+    private fun cacheNativeAd(screenTag: String, adUnitId: String, ad: NativeAd) {
+        val previous = nativeAdCache.put(screenTag, CachedNativeAd(ad = ad, requestedAdUnitId = adUnitId))
+        if (previous != null && previous.ad !== ad) {
+            destroyNativeAdsOnMain(listOf(previous.ad))
+        }
+    }
+
     suspend fun loadNativeAd(
         context: Context,
         adUnitId: String,
@@ -445,38 +529,39 @@ object AdManager {
             return
         }
 
-        // Return cached ad for this specific screen and adUnitId if available
-        nativeAdCache[screenTag]?.takeIf { it.requestedAdUnitId == adUnitId }?.let {
-            onAdLoaded(it.ad)
-            return
-        }
-
-        // Use opt-in preloaded native ad immediately if available for this adUnitId
-        AdPreloaderManager.pollNativeIfActive(adUnitId)?.let { preloaded ->
-            nativeAdCache[screenTag] = CachedNativeAd(ad = preloaded, requestedAdUnitId = adUnitId)
-            onAdLoaded(preloaded)
-            return
-        }
-
         val appContext = context.applicationContext
-        val finalAdUnitId = if (appContext.isDebug()) AdsConstants.AD_NATIVE_TEST_ID else adUnitId
-        val request = NativeAdRequest.Builder(finalAdUnitId, listOf(NativeAd.NativeAdType.NATIVE)).build()
-        NativeAdLoader.load(request, object : NativeAdLoaderCallback {
-            override fun onNativeAdLoaded(nativeAd: NativeAd) {
-                if (!_isAdsEnabled.value) {
-                    Log.d("AdManager", "Discarding NativeAd ($screenTag): ads disabled while loading")
-                    runOnMain { nativeAd.destroy() }
-                    onAdFailed(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "Ads disabled by remote config"))
-                    return
+        val outcome = deduplicateNativeLoad(
+            loadKey = "$screenTag\u0000$adUnitId",
+            getCached = { getCachedNativeAd(screenTag, adUnitId) },
+            inFlightLoads = nativeAdLoads,
+            storeAd = { ad -> cacheNativeAd(screenTag, adUnitId, ad) },
+            discardAd = { ad ->
+                Log.d("AdManager", "Discarding NativeAd ($screenTag): ads disabled while loading")
+                destroyNativeAdsOnMain(listOf(ad))
+            }
+        ) { onLoaded, onFailed ->
+            val preloaded = AdPreloaderManager.pollNativeIfActive(adUnitId)
+            if (preloaded != null) {
+                onLoaded(preloaded)
+                return@deduplicateNativeLoad
+            }
+            val finalAdUnitId = if (appContext.isDebug()) AdsConstants.AD_NATIVE_TEST_ID else adUnitId
+            val request = NativeAdRequest.Builder(finalAdUnitId, listOf(NativeAd.NativeAdType.NATIVE)).build()
+            NativeAdLoader.load(request, object : NativeAdLoaderCallback {
+                override fun onNativeAdLoaded(nativeAd: NativeAd) {
+                    onLoaded(nativeAd)
                 }
-                nativeAdCache[screenTag] = CachedNativeAd(ad = nativeAd, requestedAdUnitId = adUnitId)
-                onAdLoaded(nativeAd)
-            }
 
-            override fun onAdFailedToLoad(adError: LoadAdError) {
-                onAdFailed(adError)
-            }
-        })
+                override fun onAdFailedToLoad(adError: LoadAdError) {
+                    onFailed(adError)
+                }
+            })
+        }
+
+        when (outcome) {
+            is NativeLoadOutcome.Success -> onAdLoaded(outcome.ad)
+            is NativeLoadOutcome.Failure -> onAdFailed(outcome.error)
+        }
     }
 
     internal fun isAppOpenAdValid(loadedAtMs: Long, nowMs: Long = clockMs()): Boolean {
