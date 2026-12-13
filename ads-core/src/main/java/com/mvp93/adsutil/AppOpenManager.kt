@@ -156,6 +156,7 @@ class AppOpenManager(private val application: Application) : DefaultLifecycleObs
      * Unregisters lifecycle observers and cancels internal coroutines when this manager is no longer needed.
      */
     fun release() {
+        currentActivity = null
         application.unregisterActivityLifecycleCallbacks(this)
         if (Looper.myLooper() == Looper.getMainLooper()) {
             ProcessLifecycleOwner.get().lifecycle.removeObserver(this)

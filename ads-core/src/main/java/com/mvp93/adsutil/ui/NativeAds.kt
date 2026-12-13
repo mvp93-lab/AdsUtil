@@ -132,13 +132,13 @@ private fun rememberNativeAdState(
         )
     }
 
-    // Destroy cached native ad only when the hosting Activity is actually being destroyed
-    // so tab/screen switches can still reuse it without leaking resources.
+    // Destroy cached native ad only when the hosting Activity is actually closing
+    // so tab/screen switches and config changes can still reuse it without leaking resources.
     DisposableEffect(lifecycleOwner, screenTag) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_DESTROY) {
                 val activity = context.findActivity()
-                if (activity == null || activity.isFinishing || activity.isDestroyed) {
+                if (activity == null || (!activity.isChangingConfigurations && (activity.isFinishing || activity.isDestroyed))) {
                     AdManager.destroyNativeAd(screenTag)
                 }
             }
