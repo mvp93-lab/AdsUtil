@@ -54,6 +54,7 @@ import com.google.android.libraries.ads.mobile.sdk.nativead.NativeAdView
 import com.mvp93.adsutil.AdManager
 import com.mvp93.adsutil.utils.AdsConstants
 import com.mvp93.adsutil.utils.findActivity
+import kotlinx.coroutines.delay
 
 private const val TAG_ROOT = "native_root"
 private const val TAG_AD_BADGE = "native_ad_badge"
@@ -116,15 +117,20 @@ private class NativeAdState(
 @Composable
 private fun rememberNativeAdState(
     adUnitId: String,
-    screenTag: String,
-    isInitialized: Boolean
+    screenTag: String
 ): NativeAdState {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val initializationStatus by AdManager.initializationStatus.collectAsState()
     var nativeAd by remember(screenTag, adUnitId) {
         mutableStateOf(AdManager.getCachedNativeAd(screenTag, adUnitId))
     }
-    var isLoading by remember(screenTag, adUnitId) { mutableStateOf(nativeAd == null) }
+    var isLoading by remember(screenTag, adUnitId) {
+        mutableStateOf(
+            nativeAd == null &&
+                initializationStatus != AdManager.InitializationStatus.BLOCKED_OR_FAILED
+        )
+    }
 
     // Destroy cached native ad only when the hosting Activity is actually being destroyed
     // so tab/screen switches can still reuse it without leaking resources.
@@ -143,27 +149,38 @@ private fun rememberNativeAdState(
         }
     }
 
-    LaunchedEffect(adUnitId, screenTag, isInitialized) {
-        if (!isInitialized) return@LaunchedEffect
+    LaunchedEffect(adUnitId, screenTag, initializationStatus) {
         val cached = AdManager.getCachedNativeAd(screenTag, adUnitId)
         if (cached != null) {
             nativeAd = cached
             isLoading = false
             return@LaunchedEffect
         }
-        isLoading = true
-        AdManager.loadNativeAd(
-            context = context,
-            adUnitId = adUnitId,
-            screenTag = screenTag,
-            onAdLoaded = {
-                nativeAd = it
-                isLoading = false
-            },
-            onAdFailed = {
+        when (initializationStatus) {
+            AdManager.InitializationStatus.BLOCKED_OR_FAILED -> {
                 isLoading = false
             }
-        )
+            AdManager.InitializationStatus.NOT_STARTED -> {
+                isLoading = true
+                delay(AdManager.INIT_WAIT_TIMEOUT_MS)
+                isLoading = false
+            }
+            AdManager.InitializationStatus.INITIALIZED -> {
+                isLoading = true
+                AdManager.loadNativeAd(
+                    context = context,
+                    adUnitId = adUnitId,
+                    screenTag = screenTag,
+                    onAdLoaded = {
+                        nativeAd = it
+                        isLoading = false
+                    },
+                    onAdFailed = {
+                        isLoading = false
+                    }
+                )
+            }
+        }
     }
 
     return NativeAdState(nativeAd = nativeAd, isLoading = isLoading)
@@ -306,14 +323,12 @@ fun SmallNativeAd(
     shimmerHeight: Dp = 80.dp
 ) {
     val isAdsEnabled by AdManager.isAdsEnabled.collectAsState()
-    val isInitialized by AdManager.isInitialized.collectAsState()
 
     if (!isAdsEnabled) return
 
     val adState = rememberNativeAdState(
         adUnitId = adUnitId,
-        screenTag = screenTag,
-        isInitialized = isInitialized
+        screenTag = screenTag
     )
 
     if (adState.isLoading) {
@@ -442,14 +457,12 @@ fun BigNativeAd(
     shimmerHeight: Dp = 308.dp
 ) {
     val isAdsEnabled by AdManager.isAdsEnabled.collectAsState()
-    val isInitialized by AdManager.isInitialized.collectAsState()
 
     if (!isAdsEnabled) return
 
     val adState = rememberNativeAdState(
         adUnitId = adUnitId,
-        screenTag = screenTag,
-        isInitialized = isInitialized
+        screenTag = screenTag
     )
 
     if (adState.isLoading) {

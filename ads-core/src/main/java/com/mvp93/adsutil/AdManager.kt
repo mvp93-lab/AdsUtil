@@ -59,7 +59,14 @@ import kotlin.coroutines.resume
 
 @OptIn(ExperimentalApi::class)
 object AdManager {
+    enum class InitializationStatus {
+        NOT_STARTED,
+        INITIALIZED,
+        BLOCKED_OR_FAILED
+    }
+
     internal const val APP_OPEN_AD_EXPIRATION_MS = 4 * 60 * 60 * 1000L
+    internal const val INIT_WAIT_TIMEOUT_MS = 5000L
 
     private data class CachedAppOpenAd(
         val ad: AppOpenAd,
@@ -99,6 +106,9 @@ object AdManager {
 
     private val _isInitialized = MutableStateFlow(false)
     val isInitialized = _isInitialized.asStateFlow()
+
+    private val _initializationStatus = MutableStateFlow(InitializationStatus.NOT_STARTED)
+    val initializationStatus = _initializationStatus.asStateFlow()
 
     fun setAdsEnabled(enabled: Boolean) {
         _isAdsEnabled.value = enabled
@@ -190,6 +200,7 @@ object AdManager {
 
             if (!canAds) {
                 Log.e("AdManager", "ABORTING initialization: SDK says we cannot request ads.")
+                _initializationStatus.value = InitializationStatus.BLOCKED_OR_FAILED
                 return
             }
 
@@ -199,17 +210,19 @@ object AdManager {
                 val config = InitializationConfig.Builder(finalAppId).build()
                 MobileAds.initialize(appContext, config)
                 _isInitialized.value = true
+                _initializationStatus.value = InitializationStatus.INITIALIZED
                 Log.d("AdManager", "MobileAds Next-Gen initialized successfully")
             } catch (e: Exception) {
+                _initializationStatus.value = InitializationStatus.BLOCKED_OR_FAILED
                 Log.e("AdManager", "MobileAds Next-Gen initialization failed", e)
             }
         }
     }
 
     private suspend fun awaitInitialization(): Boolean {
-        if (!_isInitialized.value) {
-            withTimeoutOrNull(5000L) {
-                _isInitialized.first { it }
+        if (!_isInitialized.value && _initializationStatus.value != InitializationStatus.BLOCKED_OR_FAILED) {
+            withTimeoutOrNull(INIT_WAIT_TIMEOUT_MS) {
+                _initializationStatus.first { it != InitializationStatus.NOT_STARTED }
             }
         }
         return _isInitialized.value
