@@ -468,7 +468,7 @@ object AdManager {
         storeAd: (T) -> Unit,
         discardAd: (T) -> Unit,
         disabledError: () -> LoadAdError = {
-            LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "Ads disabled by remote config")
+            LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "Ads disabled by remote config", null)
         },
         startLoad: (onLoaded: (T) -> Unit, onFailed: (LoadAdError) -> Unit) -> Unit
     ): NativeLoadOutcome<T> {
@@ -510,7 +510,7 @@ object AdManager {
             inFlightLoads.remove(loadKey, newDeferred)
             newDeferred.complete(
                 NativeLoadOutcome.Failure(
-                    LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, t.message ?: "Native ad load failed")
+                    LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, t.message ?: "Native ad load failed", null)
                 )
             )
             throw t
@@ -533,12 +533,12 @@ object AdManager {
         onAdFailed: (LoadAdError) -> Unit
     ) {
         if (!awaitInitialization()) {
-            onAdFailed(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "SDK not initialized"))
+            onAdFailed(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "SDK not initialized", null))
             return
         }
 
         if (!_isAdsEnabled.value) {
-            onAdFailed(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "Ads disabled by remote config"))
+            onAdFailed(LoadAdError(LoadAdError.ErrorCode.INTERNAL_ERROR, "Ads disabled by remote config", null))
             return
         }
 

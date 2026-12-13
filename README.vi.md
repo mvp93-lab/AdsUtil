@@ -137,6 +137,9 @@ class MyApplication : Application() {
         // Khởi tạo AppOpenManager để tự động hiển thị ad khi mở app hoặc từ background quay lại
         appOpenManager = AppOpenManager(this)
         appOpenManager.setAdUnitId("YOUR_APP_OPEN_AD_UNIT_ID") 
+        // Tuỳ chọn: loại trừ màn hình Splash/Onboarding và đặt thời gian nghỉ giữa 2 lần hiện
+        // appOpenManager.setExcludedActivities(SplashActivity::class.java)
+        // appOpenManager.setCooldownMillis(30_000L)
         // Trong môi trường debug, bạn có thể truyền AdsConstants.ADS_OPEN_APP_TEST_ID
     }
 }
@@ -461,13 +464,13 @@ Tất cả các Composable `BannerAd`, `SmallNativeAd`, `BigNativeAd` sẽ tự 
 
 | Lớp (Class / Object) | Package Đầy Đủ | Trách nhiệm chính |
 | :--- | :--- | :--- |
-| `AdManager` | `com.mvp93.adsutil.AdManager` | Singleton trung tâm: quản lý khởi tạo, cache, chống load trùng, tải và hiển thị Banner, Native, Interstitial, App Open, Rewarded, PiP. |
+| `AdManager` | `com.mvp93.adsutil.AdManager` | Singleton trung tâm: quản lý khởi tạo (`isInitialized`, `initializationStatus`), cache, chống load trùng, tải/hiển thị mọi định dạng ads (gồm PiP) và dọn tài nguyên. |
 | `AdPreloaderManager` | `com.mvp93.adsutil.AdPreloaderManager` | Add-on opt-in bọc các `*AdPreloader` của Next-Gen SDK theo từng placement. |
 | `ConsentManager` | `com.mvp93.adsutil.ConsentManager` | Quản lý quy trình Google UMP SDK, kiểm tra consent IAB TCF, hiển thị Privacy Options Form. |
-| `AppOpenManager` | `com.mvp93.adsutil.AppOpenManager` | Lắng nghe vòng đời ứng dụng bằng `ProcessLifecycleOwner` để kích hoạt App Open Ads khi đưa app lên Foreground, hỗ trợ cooldown và loại trừ Activity. |
+| `AppOpenManager` | `com.mvp93.adsutil.AppOpenManager` | Lắng nghe vòng đời ứng dụng bằng `ProcessLifecycleOwner` để kích hoạt App Open Ads khi đưa app lên Foreground, hỗ trợ cooldown, loại trừ Activity và `release()`. |
 | `BannerAd` | `com.mvp93.adsutil.ui.BannerAd` | Jetpack Compose Wrapper cho AdMob Banner & Adaptive Banner, tự động cache và quản lý recomposition. |
-| `SmallNativeAd` | `com.mvp93.adsutil.ui.SmallNativeAd` | Composable hiển thị Native Ad dạng thanh ngang nhỏ gọn, hỗ trợ `NativeAdColors` và shimmer loading. |
-| `BigNativeAd` | `com.mvp93.adsutil.ui.BigNativeAd` | Composable hiển thị Native Ad dạng thẻ lớn với MediaView, hỗ trợ `NativeAdColors` và shimmer loading. |
+| `SmallNativeAd` | `com.mvp93.adsutil.ui.SmallNativeAd` | Composable hiển thị Native Ad dạng thanh ngang nhỏ gọn, hỗ trợ `NativeAdColors` và shimmer loading (tự ẩn khi init bị chặn hoặc quá hạn). |
+| `BigNativeAd` | `com.mvp93.adsutil.ui.BigNativeAd` | Composable hiển thị Native Ad dạng thẻ lớn với MediaView, hỗ trợ `NativeAdColors` và shimmer loading (tự ẩn khi init bị chặn hoặc quá hạn). |
 | `AdsConstants` | `com.mvp93.adsutil.utils.AdsConstants` | Chứa danh sách đầy đủ Google Official Test Ad Unit IDs. |
 | `Extensions` | `com.mvp93.adsutil.utils.Extensions` | Tiện ích `Context.findActivity()`, `Context.isDebug()` và `Context.showDebugToast()`. |
 

@@ -1,6 +1,7 @@
 package com.mvp93.adsutil
 
 import com.google.android.libraries.ads.mobile.sdk.banner.AdSize
+import com.google.android.libraries.ads.mobile.sdk.common.LoadAdError
 import com.mvp93.adsutil.utils.AdsConstants
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -35,9 +36,11 @@ class AdManagerTest {
     @Test
     fun `initial state has no cached ads and is not initialized`() {
         assertFalse(AdManager.isInitialized.value)
+        assertEquals(AdManager.InitializationStatus.NOT_STARTED, AdManager.initializationStatus.value)
         assertFalse(AdManager.isAppOpenAdAvailable())
         assertFalse(AdManager.isRewardedAdLoaded(AdsConstants.AD_REWARDED_TEST_ID))
         assertNull(AdManager.getCachedNativeAd("default"))
+        AdManager.destroyNativeAd("missing_tag")
     }
 
     @Test
@@ -265,6 +268,191 @@ class AdManagerTest {
 
         assertTrue(second.await())
         assertEquals("ad_ok", cache["unit_cancel"])
+        assertTrue(inFlight.isEmpty())
+    }
+
+    @Test
+    fun `deduplicateNativeLoad returns cached ad without starting new load`() = runBlocking {
+        val cache = ConcurrentHashMap<String, String>()
+        val inFlight = ConcurrentHashMap<String, CompletableDeferred<AdManager.NativeLoadOutcome<String>>>()
+        cache["home"] = "cached_native"
+        val invocations = AtomicInteger(0)
+
+        val outcome = AdManager.deduplicateNativeLoad(
+            loadKey = "home\u0000unit_native",
+            getCached = { cache["home"] },
+            inFlightLoads = inFlight,
+            storeAd = { cache["home"] = it },
+            discardAd = {}
+        ) { _, _ ->
+            invocations.incrementAndGet()
+        }
+
+        assertEquals(AdManager.NativeLoadOutcome.Success("cached_native"), outcome)
+        assertEquals(0, invocations.get())
+    }
+
+    @Test
+    fun `deduplicateNativeLoad shares single in-flight request across concurrent callers`() = runBlocking {
+        val cache = ConcurrentHashMap<String, String>()
+        val inFlight = ConcurrentHashMap<String, CompletableDeferred<AdManager.NativeLoadOutcome<String>>>()
+        val invocations = AtomicInteger(0)
+        var completeSuccess: ((String) -> Unit)? = null
+
+        val first = async {
+            AdManager.deduplicateNativeLoad(
+                loadKey = "home\u0000unit_native",
+                getCached = { cache["home"] },
+                inFlightLoads = inFlight,
+                storeAd = { cache["home"] = it },
+                discardAd = {}
+            ) { onLoaded, _ ->
+                invocations.incrementAndGet()
+                completeSuccess = onLoaded
+            }
+        }
+        val second = async {
+            AdManager.deduplicateNativeLoad(
+                loadKey = "home\u0000unit_native",
+                getCached = { cache["home"] },
+                inFlightLoads = inFlight,
+                storeAd = { cache["home"] = it },
+                discardAd = {}
+            ) { _, _ ->
+                invocations.incrementAndGet()
+            }
+        }
+
+        while (completeSuccess == null) {
+            kotlinx.coroutines.yield()
+        }
+        completeSuccess!!.invoke("loaded_native")
+
+        assertEquals(AdManager.NativeLoadOutcome.Success("loaded_native"), first.await())
+        assertEquals(AdManager.NativeLoadOutcome.Success("loaded_native"), second.await())
+        assertEquals(1, invocations.get())
+        assertEquals("loaded_native", cache["home"])
+        assertTrue(inFlight.isEmpty())
+    }
+
+    @Test
+    fun `deduplicateNativeLoad discards loaded ad when shouldStore returns false`() = runBlocking {
+        val cache = ConcurrentHashMap<String, String>()
+        val inFlight = ConcurrentHashMap<String, CompletableDeferred<AdManager.NativeLoadOutcome<String>>>()
+        val discarded = mutableListOf<String>()
+
+        val outcome = AdManager.deduplicateNativeLoad(
+            loadKey = "home\u0000unit_native",
+            getCached = { cache["home"] },
+            inFlightLoads = inFlight,
+            shouldStore = { false },
+            storeAd = { cache["home"] = it },
+            discardAd = { discarded.add(it) }
+        ) { onLoaded, _ ->
+            onLoaded("discarded_native")
+        }
+
+        assertTrue(outcome is AdManager.NativeLoadOutcome.Failure)
+        assertEquals(listOf("discarded_native"), discarded)
+        assertFalse(cache.containsKey("home"))
+        assertTrue(inFlight.isEmpty())
+    }
+
+    @Test
+    fun `deduplicateNativeLoad propagates error to all waiters and allows retry`() = runBlocking {
+        val cache = ConcurrentHashMap<String, String>()
+        val inFlight = ConcurrentHashMap<String, CompletableDeferred<AdManager.NativeLoadOutcome<String>>>()
+        val invocations = AtomicInteger(0)
+        var triggerFailure: ((LoadAdError) -> Unit)? = null
+
+        val first = async {
+            AdManager.deduplicateNativeLoad(
+                loadKey = "home\u0000unit_fail",
+                getCached = { cache["home"] },
+                inFlightLoads = inFlight,
+                storeAd = { cache["home"] = it },
+                discardAd = {}
+            ) { _, onFailed ->
+                invocations.incrementAndGet()
+                triggerFailure = onFailed
+            }
+        }
+        val second = async {
+            AdManager.deduplicateNativeLoad(
+                loadKey = "home\u0000unit_fail",
+                getCached = { cache["home"] },
+                inFlightLoads = inFlight,
+                storeAd = { cache["home"] = it },
+                discardAd = {}
+            ) { _, _ ->
+                invocations.incrementAndGet()
+            }
+        }
+
+        while (triggerFailure == null) {
+            kotlinx.coroutines.yield()
+        }
+        val expectedError = LoadAdError(LoadAdError.ErrorCode.NO_FILL, "No fill", null)
+        triggerFailure!!.invoke(expectedError)
+
+        assertEquals(AdManager.NativeLoadOutcome.Failure(expectedError), first.await())
+        assertEquals(AdManager.NativeLoadOutcome.Failure(expectedError), second.await())
+        assertEquals(1, invocations.get())
+        assertTrue(inFlight.isEmpty())
+
+        val retried = AdManager.deduplicateNativeLoad(
+            loadKey = "home\u0000unit_fail",
+            getCached = { cache["home"] },
+            inFlightLoads = inFlight,
+            storeAd = { cache["home"] = it },
+            discardAd = {}
+        ) { onLoaded, _ ->
+            invocations.incrementAndGet()
+            onLoaded("recovered_native")
+        }
+
+        assertEquals(AdManager.NativeLoadOutcome.Success("recovered_native"), retried)
+        assertEquals(2, invocations.get())
+        assertEquals("recovered_native", cache["home"])
+    }
+
+    @Test
+    fun `deduplicateNativeLoad keeps waiting caller succeeding when first caller cancels`() = runBlocking {
+        val cache = ConcurrentHashMap<String, String>()
+        val inFlight = ConcurrentHashMap<String, CompletableDeferred<AdManager.NativeLoadOutcome<String>>>()
+        var completeSuccess: ((String) -> Unit)? = null
+
+        val first = async {
+            AdManager.deduplicateNativeLoad(
+                loadKey = "home\u0000unit_cancel",
+                getCached = { cache["home"] },
+                inFlightLoads = inFlight,
+                storeAd = { cache["home"] = it },
+                discardAd = {}
+            ) { onLoaded, _ ->
+                completeSuccess = onLoaded
+            }
+        }
+        while (completeSuccess == null) {
+            kotlinx.coroutines.yield()
+        }
+
+        val second = async {
+            AdManager.deduplicateNativeLoad(
+                loadKey = "home\u0000unit_cancel",
+                getCached = { cache["home"] },
+                inFlightLoads = inFlight,
+                storeAd = { cache["home"] = it },
+                discardAd = {}
+            ) { _, _ -> }
+        }
+        kotlinx.coroutines.yield()
+
+        first.cancel()
+        completeSuccess!!.invoke("native_ok")
+
+        assertEquals(AdManager.NativeLoadOutcome.Success("native_ok"), second.await())
+        assertEquals("native_ok", cache["home"])
         assertTrue(inFlight.isEmpty())
     }
 }

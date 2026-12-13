@@ -138,6 +138,9 @@ class MyApplication : Application() {
         // AppOpenManager automatically triggers ads when app launches or returns from background
         appOpenManager = AppOpenManager(this)
         appOpenManager.setAdUnitId("YOUR_APP_OPEN_AD_UNIT_ID")
+        // Optional: prevent showing on Splash/Onboarding and configure cooldown
+        // appOpenManager.setExcludedActivities(SplashActivity::class.java)
+        // appOpenManager.setCooldownMillis(30_000L)
         // For testing, you can pass AdsConstants.ADS_OPEN_APP_TEST_ID
     }
 }
@@ -462,13 +465,13 @@ To protect your AdMob account from policy violations and accidental self-clicks 
 
 | Class / Object | Full Package | Responsibility |
 | :--- | :--- | :--- |
-| `AdManager` | `com.mvp93.adsutil.AdManager` | Central singleton: initialization, caching, deduplicated coroutine loading & showing for all ad formats (including PiP). |
+| `AdManager` | `com.mvp93.adsutil.AdManager` | Central singleton: initialization (`isInitialized`, `initializationStatus`), caching, deduplicated coroutine loading & showing for all ad formats (including PiP) and lifecycle cleanup. |
 | `AdPreloaderManager` | `com.mvp93.adsutil.AdPreloaderManager` | Optional opt-in add-on wrapping Google Next-Gen `*AdPreloader` APIs per placement. |
 | `ConsentManager` | `com.mvp93.adsutil.ConsentManager` | Google UMP SDK manager, IAB TCF Purpose 1 consent verification, and Privacy Options form display. |
-| `AppOpenManager` | `com.mvp93.adsutil.AppOpenManager` | Observes `ProcessLifecycleOwner` to trigger App Open Ads on foreground transitions, with cooldown and excluded Activity support. |
+| `AppOpenManager` | `com.mvp93.adsutil.AppOpenManager` | Observes `ProcessLifecycleOwner` to trigger App Open Ads on foreground transitions, with cooldown, excluded Activity, and `release()` support. |
 | `BannerAd` | `com.mvp93.adsutil.ui.BannerAd` | Jetpack Compose wrapper for AdMob Banner & Adaptive Banner, with key-based view caching. |
-| `SmallNativeAd` | `com.mvp93.adsutil.ui.SmallNativeAd` | Composable for compact horizontal Native Ads with theme-aware `NativeAdColors` and shimmer loading. |
-| `BigNativeAd` | `com.mvp93.adsutil.ui.BigNativeAd` | Composable for large card Native Ads with `MediaView`, theme-aware `NativeAdColors`, and shimmer loading. |
+| `SmallNativeAd` | `com.mvp93.adsutil.ui.SmallNativeAd` | Composable for compact horizontal Native Ads with theme-aware `NativeAdColors` and safe shimmer loading (collapses if init is blocked/timed out). |
+| `BigNativeAd` | `com.mvp93.adsutil.ui.BigNativeAd` | Composable for large card Native Ads with `MediaView`, theme-aware `NativeAdColors`, and safe shimmer loading (collapses if init is blocked/timed out). |
 | `AdsConstants` | `com.mvp93.adsutil.utils.AdsConstants` | Official Google AdMob test IDs for all formats. |
 | `Extensions` | `com.mvp93.adsutil.utils.Extensions` | Safe utilities: `Context.findActivity()`, `Context.isDebug()`, and `Context.showDebugToast()`. |
 
