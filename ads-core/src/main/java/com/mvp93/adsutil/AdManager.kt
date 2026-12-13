@@ -797,7 +797,7 @@ object AdManager {
 
             ad.show(activity) { rewardItem ->
                 Log.d("AdManager", "User earned reward: ${rewardItem.amount} ${rewardItem.type}")
-                activity.runOnUiThread {
+                invokeOnUiThread(activity) {
                     onUserEarnedReward(rewardItem)
                 }
             }
@@ -848,13 +848,19 @@ object AdManager {
         onAdHidden: (() -> Unit)? = null,
         onAdFailedToShow: ((FullScreenContentError) -> Unit)? = null
     ): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            Log.e("AdManager", "Cannot show PictureInPictureAd: must be called on the main thread")
+            return false
+        }
+
         val activity = context.findActivity()
         if (!_isAdsEnabled.value || activity == null || !activity.isUsableForAd()) {
             Log.e("AdManager", "Cannot show PictureInPictureAd: ads disabled or Activity unavailable")
             return false
         }
 
-        if (!pipCache.containsKey(adUnitId)) {
+        val ad = pipCache[adUnitId]
+        if (ad == null) {
             Log.e("AdManager", "PictureInPictureAd not ready for ID: $adUnitId")
             return false
         }
@@ -871,56 +877,47 @@ object AdManager {
             null
         }
 
-        runOnMain {
-            val host = activityRef.get()
-            if (!_isAdsEnabled.value || host == null || !host.isUsableForAd()) {
-                detachPipObserver(adUnitId)
-                return@runOnMain
-            }
-            val ad = pipCache[adUnitId] ?: return@runOnMain
-
-            detachPipObserver(adUnitId)
-            if (lifecycleOwner != null) {
-                val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_DESTROY) {
-                        val currentHost = activityRef.get()
-                        if (currentHost == null || currentHost.isFinishing || currentHost.isDestroyed) {
-                            detachPipObserver(adUnitId)
-                            if (pipCache.remove(adUnitId, ad)) {
-                                destroyPipAdsOnMain(listOf(ad))
-                            }
+        detachPipObserver(adUnitId)
+        if (lifecycleOwner != null) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_DESTROY) {
+                    val currentHost = activityRef.get()
+                    if (currentHost == null || currentHost.isFinishing || currentHost.isDestroyed) {
+                        detachPipObserver(adUnitId)
+                        if (pipCache.remove(adUnitId, ad)) {
+                            destroyPipAdsOnMain(listOf(ad))
                         }
                     }
                 }
-                pipObservers[adUnitId] = WeakReference(lifecycleOwner) to observer
-                lifecycleOwner.lifecycle.addObserver(observer)
             }
-
-            ad.adEventCallback = object : PictureInPictureAdEventCallback {
-                override fun onAdShown() {
-                    Log.d("AdManager", "PictureInPictureAd shown for ID: $adUnitId")
-                    invokeOnUiThread(activityRef.get(), onAdShown)
-                }
-
-                override fun onAdHidden() {
-                    Log.d("AdManager", "PictureInPictureAd hidden for ID: $adUnitId")
-                    val callback = onAdHidden
-                    ad.adEventCallback = null
-                    detachPipObserver(adUnitId)
-                    invokeOnUiThread(activityRef.get(), callback)
-                }
-
-                override fun onAdFailedToShowFullScreenContent(fullScreenContentError: FullScreenContentError) {
-                    Log.e("AdManager", "PictureInPictureAd failed to show: ${fullScreenContentError.message}")
-                    val callback = onAdFailedToShow
-                    detachPipObserver(adUnitId)
-                    pipCache.remove(adUnitId, ad)
-                    destroyPipAdsOnMain(listOf(ad))
-                    invokeOnUiThread(activityRef.get()) { callback?.invoke(fullScreenContentError) }
-                }
-            }
-            ad.show(host, options)
+            pipObservers[adUnitId] = WeakReference(lifecycleOwner) to observer
+            lifecycleOwner.lifecycle.addObserver(observer)
         }
+
+        ad.adEventCallback = object : PictureInPictureAdEventCallback {
+            override fun onAdShown() {
+                Log.d("AdManager", "PictureInPictureAd shown for ID: $adUnitId")
+                invokeOnUiThread(activityRef.get(), onAdShown)
+            }
+
+            override fun onAdHidden() {
+                Log.d("AdManager", "PictureInPictureAd hidden for ID: $adUnitId")
+                val callback = onAdHidden
+                ad.adEventCallback = null
+                detachPipObserver(adUnitId)
+                invokeOnUiThread(activityRef.get(), callback)
+            }
+
+            override fun onAdFailedToShowFullScreenContent(fullScreenContentError: FullScreenContentError) {
+                Log.e("AdManager", "PictureInPictureAd failed to show: ${fullScreenContentError.message}")
+                val callback = onAdFailedToShow
+                detachPipObserver(adUnitId)
+                pipCache.remove(adUnitId, ad)
+                destroyPipAdsOnMain(listOf(ad))
+                invokeOnUiThread(activityRef.get()) { callback?.invoke(fullScreenContentError) }
+            }
+        }
+        ad.show(activity, options)
         return true
     }
 

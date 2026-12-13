@@ -12,9 +12,11 @@ import com.mvp93.adsutil.utils.showDebugToast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manager for App Open Ads to show them when the app is brought to the foreground.
@@ -23,13 +25,19 @@ class AppOpenManager(private val application: Application) : DefaultLifecycleObs
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    @Volatile
     private var currentActivity: Activity? = null
+    @Volatile
     private var adUnitId: String = ""
+    @Volatile
     private var isLoadingAd: Boolean = false
+    @Volatile
     private var isShowingAd: Boolean = false
+    @Volatile
     private var lastAdDismissedTimeMs: Long = 0L
+    @Volatile
     private var cooldownMillis: Long = 0L
-    private val excludedActivityClasses = mutableSetOf<Class<out Activity>>()
+    private val excludedActivityClasses = ConcurrentHashMap.newKeySet<Class<out Activity>>()
 
     init {
         application.registerActivityLifecycleCallbacks(this)
@@ -136,10 +144,30 @@ class AppOpenManager(private val application: Application) : DefaultLifecycleObs
                 }
                 preloadAd("App Open Ad Reloaded")
             }
+        } else if (AdPreloaderManager.isAppOpenActive(adUnitId)) {
+            Log.d("AppOpenManager", "App Open Ad not ready yet; waiting for AdPreloaderManager")
         } else {
             Log.d("AppOpenManager", "App Open Ad not available, loading one...")
             preloadAd("App Open Ad Loaded")
         }
+    }
+
+    /**
+     * Unregisters lifecycle observers and cancels internal coroutines when this manager is no longer needed.
+     */
+    fun release() {
+        application.unregisterActivityLifecycleCallbacks(this)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
+        } else {
+            scope.launch {
+                ProcessLifecycleOwner.get().lifecycle.removeObserver(this@AppOpenManager)
+            }.invokeOnCompletion {
+                scope.cancel()
+            }
+            return
+        }
+        scope.cancel()
     }
 
     override fun onStart(owner: LifecycleOwner) {
