@@ -1,4 +1,4 @@
-version = "1.0.6"
+version = "1.0.7"
 
 
 plugins {
@@ -42,7 +42,7 @@ publishing {
         register<MavenPublication>("release") {
             groupId = "com.github.mvp93-lab"
             artifactId = "ads-util"
-            version = "1.0.6"
+            version = project.version.toString()
 
             afterEvaluate {
                 from(components["release"])
